@@ -1,4 +1,4 @@
-"""Singleton de PJeClient com sessao persistente.
+"""Singleton de PJeClient com sessao viva entre tool calls.
 
 Mantem 1 unica sessao do PJe ativa entre tool calls do MCP server,
 evitando logins repetidos (que disparam rate-limiting do TJ-PI).
@@ -15,6 +15,9 @@ Comportamento:
 Trade-offs aceitos:
 - Cookie do PJe vivo em RAM por ate 5min (nao em disco - usa context normal,
   nao launch_persistent_context). Aceitavel.
+- WAF anti-robo do SSO (AWS WAF, "Human Verification", desde 08/2026) e'
+  vencido pelo browser furtivo (PJeClient usa patchright), nao por persistir
+  sessao - passa a checagem silenciosa ate headless. Login 100% automatico.
 - Se o servidor PJe expirar a sessao no meio (timeout proprio), proxima tool
   call retorna erro - nao implementamos retry automatico no meio de scraping.
 """
@@ -110,14 +113,13 @@ async def get_cliente(persona: str = "advogado", grau: str = "1g") -> PJeClient:
             _cliente = None
             _chave_ativa = None
 
-        # Cria novo cliente + login.
-        # HEADLESS=True por default (descoberto em 2026-05-05): com Playwright
-        # puro + Chromium padrao, o headless funciona no PJe-TJPI. A "armadilha"
-        # original do bloqueio de headless nao se reproduziu mais. Pode ter sido
-        # flake do servidor ou efeito colateral do bug do networkidle/doc_a_doc
-        # que ja foram corrigidos.
+        # HEADLESS segue sendo o default. Em 24/08/2026 o SSO ganhou desafio
+        # anti-robo (AWS WAF, "Human Verification") que barrava o Playwright
+        # puro; a correcao foi trocar Playwright por PATCHRIGHT (fingerprint
+        # furtivo) - testado com perfil zerado, headless PASSA o WAF direto.
+        # O modo headed nao e' necessario aqui (ao contrario do Cloudflare em
+        # outros projetos). PJE_HEADLESS=0 pra debug visual.
         # _login() tem retry automatico (1x) pra cobrir flakes pontuais.
-        # Pra forcar HEADED de novo (debug visual): PJE_HEADLESS=0 ...
         headless_env = os.environ.get("PJE_HEADLESS", "1") == "1"
 
         _log(f"[SINGLETON] Criando nova sessao (persona={persona}, grau={grau}, headless={headless_env})")

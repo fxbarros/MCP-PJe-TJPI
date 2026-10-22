@@ -13,13 +13,14 @@ import asyncio
 import functools
 import html as html_module
 import io
+import json
 import re
 import sys
 import time
 
 import pdfplumber
 import pyotp
-from playwright.async_api import async_playwright
+from patchright.async_api import async_playwright
 from scrapling.parser import Selector
 
 
@@ -70,10 +71,11 @@ class PJeClient:
             totp_seed: Seed TOTP em Base32 (gerada ao configurar 2FA)
             persona: "advogado" (default) ou "procurador"
             grau: "1g" (default) ou "2g" - instancia do PJe-TJPI a usar
-            headless: True (default) - desde 2026-05-05 o Chromium headless
-                funciona no PJe-TJPI (a suspeita antiga de bloqueio nao se
-                reproduziu; ver nota em cliente_singleton). Use headless=False
-                (ou PJE_HEADLESS=0 via singleton) pra debug visual.
+            headless: True (default). Desde 24/08/2026 o SSO usa AWS WAF
+                ("Human Verification"); Chromium headless PURO era barrado,
+                mas com PATCHRIGHT (ver import) o WAF libera o token em
+                silencio mesmo headless (testado com perfil zerado). Use
+                headless=False (PJE_HEADLESS=0) so pra debug visual.
         """
         self.cpf = cpf
         self.senha = senha
@@ -100,6 +102,7 @@ class PJeClient:
         self._ultimo_processo_id = None  # ID interno do PJe extraido da URL dos autos
         self._ultimo_processo_cnj = None  # CNJ (so digitos) a que o id acima pertence
         self._ultimo_processo_ca = None  # Codigo de autenticacao da sessao (URL dos autos)
+        self._id_usuario = None  # idUsuario do REST (lazy, p/ Area de download)
 
     async def __aenter__(self):
         await self._iniciar()
@@ -113,11 +116,17 @@ class PJeClient:
     # ========== SETUP / TEARDOWN ==========
 
     async def _iniciar(self):
-        """Inicia o browser Playwright.
+        """Inicia o browser PATCHRIGHT (Playwright undetected).
 
-        IMPORTANTE: roda HEADED (headless=False) por default porque o PJe-TJPI
-        bloqueia Chromium headless. Singleton mantem 1 janela aberta por ate 5min,
-        entao nao fica piscando entre tool calls.
+        A troca playwright -> patchright (so o import muda; mesma API) e' o que
+        derrota o WAF anti-robo do sso.cloud.pje.jus.br (AWS WAF, desde 08/2026).
+        O WAF tenta emitir o token EM SILENCIO checando o fingerprint do browser;
+        com Playwright puro a checagem falhava e o SSO exibia "Human Verification"
+        (travando as tools com timeout esperando numeroProcesso). Com patchright
+        a checagem passa e o token vem sozinho - inclusive headless (testado
+        24/08/2026 com perfil zerado). Sem perfil persistente de proposito: nao
+        e' preciso pra passar o WAF, e ele travaria o lock do Chromium quando ha
+        varias instancias do Claude abertas (cada uma sobe seu server).
         """
         self._pw = await async_playwright().start()
         self._browser = await self._pw.chromium.launch(headless=self.headless)
@@ -1149,19 +1158,23 @@ class PJeClient:
 
     async def _extrair_documentos_da_aba(self, aba):
         """Forca o lazy-load da arvore e extrai [{id, tipo}, ...] da aba dos autos."""
-        # Forca lazy-loading: alem de scrollar containers conhecidos, faz
-        # scrollIntoView no ULTIMO doc visivel (gatilho mais confiavel pro
-        # infinite-scroll do PJe). So para apos 2 leituras estaveis seguidas.
+        # O infinite-scroll da timeline e' disparado pelo evento 'scroll' no
+        # container .eventos-timeline (handler carregaDataTimeLine) - so mexer
+        # em scrollTop dos containers NAO dispara o handler, e a arvore travava
+        # em ~30 docs. E' preciso scrollTop + dispatchEvent('scroll') (e o
+        # trigger jQuery, ja que o PJe registra o handler via jQuery). Cada lote
+        # chega via AJAX com latencia irregular, dai a exigencia de 6 leituras
+        # estaveis seguidas antes de declarar o fim.
         _log("[DOC] Forcando lazy-load da arvore...")
         anterior = -1
         estaveis = 0
-        for tentativa in range(40):
+        for tentativa in range(120):
             atual = await aba.evaluate(
                 "() => document.querySelectorAll('[onclick*=\"abrirLinkDocumento\"]').length"
             )
             if atual == anterior:
                 estaveis += 1
-                if estaveis >= 2:
+                if estaveis >= 6:
                     _log(f"[DOC] Estabilizou em {atual} docs apos {tentativa} scrolls")
                     break
             else:
@@ -1169,6 +1182,20 @@ class PJeClient:
             anterior = atual
             await aba.evaluate("""
                 () => {
+                    const tl = document.querySelector('.eventos-timeline');
+                    if (tl) {
+                        tl.scrollTop = tl.scrollHeight;
+                        tl.dispatchEvent(new Event('scroll', {bubbles: true}));
+                        for (const k of Object.keys(window)) {
+                            if (k.startsWith('jQuery') && typeof window[k] === 'function'
+                                && window[k].fn) {
+                                try { window[k](tl).trigger('scroll'); } catch (e) {}
+                            }
+                        }
+                    }
+                    if (typeof carregaDataTimeLine === 'function') {
+                        try { carregaDataTimeLine(); } catch (e) {}
+                    }
                     const docs = document.querySelectorAll('[onclick*="abrirLinkDocumento"]');
                     if (docs.length) {
                         docs[docs.length - 1].scrollIntoView({block: 'end'});
@@ -1183,7 +1210,7 @@ class PJeClient:
                     window.scrollTo(0, document.body.scrollHeight);
                 }
             """)
-            await asyncio.sleep(0.6)
+            await asyncio.sleep(1.2)
 
         js_code = """
         () => {
@@ -1412,6 +1439,59 @@ class PJeClient:
             timeout_download_ms=timeout_download_ms,
         )
 
+    # ---- Area de download (geracao assincrona, desde 08/2026) ----
+    #
+    # O PJe-TJPI deixou de abrir a aba com a URL S3 na hora: o clique em
+    # Download agora enfileira a geracao no servidor e o resultado aparece em
+    # Download > Area de download (iframe Angular em frontendpje.tjpi.jus.br).
+    # O iframe consome uma API REST autenticada pelos MESMOS cookies da
+    # sessao - o unico requisito nao-obvio e' sistemaOrigem preenchido
+    # (vazio retorna lista vazia com HTTP 200, sem erro).
+
+    _SISTEMA_ORIGEM = {"1g": "PRIMEIRA_INSTANCIA", "2g": "SEGUNDA_INSTANCIA"}
+
+    async def _listar_area_download(self):
+        """Lista os itens prontos na Area de download via REST pjedocs.
+
+        Cada item: {nomeArquivo, hashDownload, dataExpiracao, sistemaOrigem,
+        itens: [{numeroProcesso, ...}]}. Lista vazia se nada pronto.
+        """
+        base = f"{self.url_base}/seam/resource/rest/pje-legacy"
+        if self._id_usuario is None:
+            r = await self._context.request.get(f"{base}/usuario/currentUser")
+            if not r.ok:
+                raise RuntimeError(f"currentUser falhou: HTTP {r.status}")
+            self._id_usuario = (await r.json())["idUsuario"]
+        origem = self._SISTEMA_ORIGEM.get(self.grau, "")
+        r = await self._context.request.get(
+            f"{base}/pjedocs-api/v1/downloadService/recuperarDownloadsDisponiveis"
+            f"?idUsuario={self._id_usuario}&sistemaOrigem={origem}"
+        )
+        if not r.ok:
+            _log(f"[NATIVO] Area de download: HTTP {r.status}")
+            return []
+        corpo = await r.json()
+        return corpo.get("downloadsDisponiveis") or []
+
+    async def _gerar_url_download(self, hash_download):
+        """Troca o hashDownload por uma URL S3 pre-assinada (validade ~120s)."""
+        r = await self._context.request.get(
+            f"{self.url_base}/seam/resource/rest/pje-legacy"
+            f"/pjedocs-api/v2/repositorio/gerar-url-download"
+            f"?hashDownload={hash_download}"
+        )
+        if not r.ok:
+            raise RuntimeError(f"gerar-url-download falhou: HTTP {r.status}")
+        corpo = (await r.text()).strip()
+        # Formato observado incerto (texto puro ou JSON) - aceita os dois.
+        if corpo.startswith("{"):
+            j = json.loads(corpo)
+            url = j.get("url") or j.get("urlDownload") or j.get("link")
+            if not url:
+                raise RuntimeError(f"gerar-url-download sem URL no JSON: {corpo[:200]}")
+            return url
+        return corpo.strip('"')
+
     async def _baixar_processo_nativo_v2(
         self,
         numero_cnj,
@@ -1428,11 +1508,20 @@ class PJeClient:
     ):
         """Implementacao real - separada pra manter compat antiga em scripts.
 
-        Observacao: o PJe-TJPI nao serve o PDF como attachment - ele abre uma
-        nova aba apontando pra uma URL pre-assinada do S3
-        (storagepje.tjpi.jus.br/.../processo.pdf?X-Amz-...&X-Amz-Expires=120).
-        Por isso 'expect_download' nao dispara. Capturamos a URL via listener
-        de request e baixamos via APIRequestContext dentro da janela de 120s.
+        Duas rotas de entrega, corridas em paralelo apos o clique em Download:
+
+        1. LEGADA: o PJe abre nova aba com URL pre-assinada do S3
+           (storagepje.tjpi.jus.br/...processo.pdf?X-Amz-...&Expires=120).
+           Capturada via listener de request.
+        2. ASSINCRONA (padrao desde 08/2026): o PJe responde "sera
+           disponibilizado no menu principal em: Download > Area de download"
+           e gera o PDF em fila. Fazemos polling da API REST da Area de
+           download ate surgir um item NOVO deste processo, trocamos o hash
+           pela URL S3 e baixamos.
+
+        ATENCAO: pra processo de TERCEIRO o PJe pode aceitar o pedido e nunca
+        entregar o item (falha silenciosa) - nesse caso estoura o timeout com
+        orientacao de usar metodo='doc_a_doc'.
         """
         from pathlib import Path
 
@@ -1589,6 +1678,19 @@ class PJeClient:
         self._context.on("request", _on_request)
         self._context.on("page", _on_page)
 
+        # 7b. Snapshot dos itens JA existentes na Area de download pra este
+        #     processo - o item gerado pelo NOSSO clique tem que ser um hash
+        #     novo (rodadas anteriores deixam itens validos por ~24h).
+        cnj_digitos = re.sub(r"\D", "", numero_cnj)
+        try:
+            hashes_antes = {
+                item["hashDownload"]
+                for item in await self._listar_area_download()
+            }
+        except Exception as e:
+            _log(f"[NATIVO] Aviso: snapshot da Area de download falhou: {e}")
+            hashes_antes = set()
+
         try:
             # 8. Clica DOWNLOAD - dispara AJAX, servidor gera PDF (~10-30s) e
             #    abre nova aba apontando pra URL S3.
@@ -1606,19 +1708,72 @@ class PJeClient:
                 except Exception:
                     continue
 
-            # 9. Aguarda a URL S3 aparecer (timeout = janela de validade do PJe)
-            try:
-                pdf_url = await asyncio.wait_for(
-                    url_future, timeout=timeout_download_ms / 1000
-                )
-            except asyncio.TimeoutError:
-                raise RuntimeError(
-                    "Timeout aguardando URL S3 do PJe. O servidor nao gerou o PDF "
-                    f"em {timeout_download_ms/1000:.0f}s ou os seletores do modal "
-                    "mudaram (verificar btn-primary[value='Download'])."
-                )
+            # 9. Corre as duas rotas de entrega ate o timeout:
+            #    - legada: url_future resolve com a URL S3 direta
+            #    - assincrona: item novo aparece na Area de download
+            pdf_url = None
+            msg_async = False
+            prazo = time.time() + timeout_download_ms / 1000
+            while time.time() < prazo:
+                if url_future.done():
+                    pdf_url = url_future.result()
+                    _log(f"[NATIVO] URL S3 capturada (rota legada): {pdf_url[:120]}...")
+                    break
 
-            _log(f"[NATIVO] URL S3 capturada: {pdf_url[:120]}...")
+                try:
+                    itens = await self._listar_area_download()
+                except Exception as e:
+                    _log(f"[NATIVO] Polling da Area de download falhou: {e}")
+                    itens = []
+                novos = [
+                    i for i in itens
+                    if i.get("hashDownload") not in hashes_antes
+                    and cnj_digitos in re.sub(r"\D", "", i.get("nomeArquivo", ""))
+                ]
+                if novos:
+                    item = novos[0]
+                    _log(
+                        "[NATIVO] Item pronto na Area de download: "
+                        f"{item.get('nomeArquivo')}"
+                    )
+                    pdf_url = await self._gerar_url_download(item["hashDownload"])
+                    _log(f"[NATIVO] URL S3 gerada do hash: {pdf_url[:120]}...")
+                    break
+
+                if not msg_async:
+                    try:
+                        corpo_pagina = await aba.evaluate(
+                            "() => document.body.innerText"
+                        )
+                        if "rea de download" in corpo_pagina.lower():
+                            msg_async = True
+                            _log(
+                                "[NATIVO] PJe confirmou geracao ASSINCRONA - "
+                                "aguardando item na Area de download..."
+                            )
+                    except Exception:
+                        pass
+
+                await asyncio.sleep(5)
+
+            if pdf_url is None:
+                if msg_async:
+                    raise RuntimeError(
+                        "O PJe aceitou o pedido (geracao assincrona), mas o item "
+                        f"nao apareceu na Area de download em "
+                        f"{timeout_download_ms/1000:.0f}s. Pra processo de "
+                        "TERCEIRO isso e' uma falha silenciosa conhecida do "
+                        "PJe-TJPI: o pedido e' enfileirado e nunca entregue. "
+                        "Use baixar_processo com metodo='doc_a_doc', que baixa "
+                        "documento a documento e nao depende dessa fila."
+                    )
+                raise RuntimeError(
+                    "Timeout aguardando o PDF do PJe. Nem a URL S3 direta nem a "
+                    f"entrega na Area de download ocorreram em "
+                    f"{timeout_download_ms/1000:.0f}s - o servidor pode nao ter "
+                    "gerado o PDF ou os seletores do modal mudaram (verificar "
+                    "btn-primary[value='Download'])."
+                )
 
             # 10. Baixa via APIRequestContext (mesmos cookies/proxy da sessao).
             #     A URL pre-assinada e' valida por ~120s, entao baixamos imediatamente.

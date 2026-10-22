@@ -1,5 +1,7 @@
 mcp>=0.9.0
-playwright>=1.40.0
+# patchright = Playwright undetected (mesma API). Obrigatorio: o SSO do PJe
+# usa AWS WAF, que detecta Playwright puro e exibe "Human Verification".
+patchright>=1.59.0
 pyotp>=2.9.0
 keyring>=24.0.0
 pdfplumber>=0.10.0

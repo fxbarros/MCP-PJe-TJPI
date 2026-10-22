@@ -425,8 +425,8 @@ async def baixar_processo(
     - metodo: 'nativo' (default, completo - servidor PJe consolida com
               capa/indice + expediente + movimentos)
             | 'doc_a_doc' (alternativo - itera arvore de docs e concatena;
-              util pra ter arquivos individuais separados; pode nao pegar
-              todos os docs em processos muito grandes - lazy-load da arvore)
+              util pra ter arquivos individuais separados e como rota de
+              escape quando o nativo falha em processo de terceiro)
     - limite: 0=todos | N=baixa so os primeiros N documentos (por cronologia)
               [aplicavel apenas em metodo='doc_a_doc']
     - cronologia: 'decrescente' (default, mais recente primeiro) | 'crescente'

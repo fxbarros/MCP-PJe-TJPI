@@ -16,6 +16,12 @@ from pathlib import Path
 
 LIMITE_PDF_DIRETO_MB = 18
 
+# Timeout do download nativo. Desde 08/2026 o PJe gera os autos de forma
+# ASSINCRONA (fila + Area de download): processos grandes levam varios
+# minutos, entao o default aqui e' bem maior que os 120s do pje_client
+# (que valiam pra rota S3 sincrona antiga).
+TIMEOUT_DOWNLOAD_NATIVO_MS = 600_000
+
 # Pastas separadas por grau: o MESMO numero CNJ existe no 1g e no 2g
 # (a apelacao herda o numero da origem) - misturar causaria cache-hit errado.
 _PASTAS = {
@@ -72,13 +78,20 @@ async def baixar_documento_bytes(client, numero_cnj: str, documento_id: str) -> 
 
     body = await resp.body()
     content_type = resp.headers.get("content-type", "")
-    is_pdf = "pdf" in content_type.lower()
+    if "pdf" in content_type.lower():
+        formato = "pdf"
+    elif b"ftyp" in body[:12]:
+        # Video MP4/MOV servido pelo PJe com content-type generico - sem esta
+        # checagem o arquivo era salvo como .html e virava lixo no consolidado.
+        formato = "mp4"
+    else:
+        formato = "html"
 
     return {
         "bytes": body,
         "content_type": content_type,
         "tamanho_bytes": len(body),
-        "formato": "pdf" if is_pdf else "html",
+        "formato": formato,
     }
 
 
@@ -95,7 +108,7 @@ async def salvar_documento(
     pasta = pasta_processo(numero_cnj, client.grau) / "documentos"
     pasta.mkdir(parents=True, exist_ok=True)
 
-    ext = "pdf" if info["formato"] == "pdf" else "html"
+    ext = info["formato"]  # pdf | mp4 | html
     nome_seguro = re.sub(r"[^\w-]+", "_", tipo_descritivo)[:60].strip("_")
     nome = f"{documento_id}-{nome_seguro}.{ext}" if nome_seguro else f"{documento_id}.{ext}"
     caminho = pasta / nome
@@ -219,6 +232,7 @@ async def baixar_processo_completo(
     forcar: bool = False,
     metodo: str = "nativo",
     limite: int = 0,
+    timeout_download_ms: int = TIMEOUT_DOWNLOAD_NATIVO_MS,
 ) -> dict:
     """Baixa o processo completo.
 
@@ -227,8 +241,8 @@ async def baixar_processo_completo(
         expediente/movimentos. Sempre completo.
     metodo='doc_a_doc' (alternativo): itera documentos da arvore e
         concatena. Util quando voce quer os arquivos individuais separados
-        em Processos TJPI 1 Grau/{cnj}/documentos/. Limitacao: depende do
-        listar_documentos, que tem bug de paginacao em processos com >30 docs.
+        em Processos TJPI 1 Grau/{cnj}/documentos/ - e e' a rota de escape
+        quando a fila assincrona do nativo falha (processo de terceiro).
 
     Salva docs individuais em Processos TJPI 1 Grau/{cnj}/documentos/
         (apenas no modo doc_a_doc).
@@ -277,6 +291,7 @@ async def baixar_processo_completo(
             cronologia=cronologia,
             incluir_expediente=incluir_expediente,
             incluir_movimentos=incluir_movimentos,
+            timeout_download_ms=timeout_download_ms,
         )
         r["numero_cnj"] = numero_cnj
         r["metodo"] = "nativo"
