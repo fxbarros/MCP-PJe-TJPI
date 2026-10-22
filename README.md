@@ -108,7 +108,7 @@ cd mcp-pje-tjpi-1g
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
-playwright install chromium
+patchright install chromium
 ```
 
 ### 3) Configure o 2FA no PJe (só se ainda não fez)
@@ -187,7 +187,7 @@ mcp-pje-tjpi-1g/
 ├── requirements.txt       # dependências Python
 ├── setup_credenciais.py   # setup inicial (rodar 1x)
 └── src/
-    ├── pje_client.py         # cliente Playwright (automação do PJe, 1g/2g)
+    ├── pje_client.py         # cliente patchright (automação do PJe, 1g/2g)
     ├── cliente_singleton.py  # 1 sessão viva por (persona, grau) entre tool calls
     ├── pje_downloader.py     # download de documentos/autos (+ jobs em background)
     ├── minutas.py            # salvamento de petições/relatórios
@@ -222,6 +222,6 @@ A lógica geral (login SSO do CNJ, 2FA, estrutura do PJe) é compartilhada por v
 
 ## 📝 Licença e créditos
 
-Uso pessoal e profissional, sem garantias — use por sua conta e risco, respeitando as regras do tribunal e do seu cliente. Construído por [Fábio Ximenes Barros](https://github.com/fxbarros) com ajuda do [Claude](https://www.anthropic.com/claude), usando [Playwright](https://playwright.dev), [PyOTP](https://pyauth.github.io/pyotp/) e [pdfplumber](https://github.com/jsvine/pdfplumber).
+Uso pessoal e profissional, sem garantias — use por sua conta e risco, respeitando as regras do tribunal e do seu cliente. Construído por [Fábio Ximenes Barros](https://github.com/fxbarros) com ajuda do [Claude](https://www.anthropic.com/claude), usando [patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright-python), [PyOTP](https://pyauth.github.io/pyotp/) e [pdfplumber](https://github.com/jsvine/pdfplumber).
 
 <p align="center"><sub>Arte do banner: original — marca dos projetos MCP do autor.</sub></p>
