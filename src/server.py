@@ -85,7 +85,26 @@ async def _lifespan(_server):
             pass
 
 
-mcp = FastMCP("pje-tjpi", lifespan=_lifespan)
+INSTRUCOES = """\
+PJe-TJPI (1o e 2o graus), somente leitura.
+
+AUTENTICACAO EM DOIS FATORES (2FA): e' 100% automatica. O SSO do PJe exige
+CPF + senha + codigo TOTP a cada login, e o servidor gera o codigo sozinho a
+partir da seed guardada no Keychain do macOS (servico 'mcp-pje-tjpi'). NUNCA
+peca ao usuario o codigo do autenticador, a senha ou a seed, nem pergunte se
+ele quer fazer login: basta chamar a tool.
+
+Quando ha login com codigo: no inicio do servidor (warm-up em background), apos
+5 min sem uso, ao trocar de persona ou de grau, ou se o navegador cair. Dentro
+dos 5 min a sessao e' reaproveitada sem novo codigo.
+
+Se uma tool falhar no login, repasse ao usuario a mensagem do SSO que vier no
+erro. Causas comuns: 'Senha expirada' (redefinir a senha no PDPJ e rodar
+setup_credenciais.py) ou codigo recusado (seed trocada ao reconfigurar o 2FA,
+ou relogio do Mac fora de hora; rodar setup_credenciais.py com a seed nova).
+"""
+
+mcp = FastMCP("pje-tjpi", instructions=INSTRUCOES, lifespan=_lifespan)
 
 TRIBUNAL = "TJPI"
 GRAUS_LEGIVEIS = {"1g": "1º grau", "2g": "2º grau"}

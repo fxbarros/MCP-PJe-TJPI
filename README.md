@@ -202,6 +202,15 @@ mcp-pje-tjpi-1g/
 - **Nenhuma ação de escrita no PJe**: este MCP só **lê** informação do tribunal — nunca protocola, peticiona ou altera nada (as ferramentas de "salvar" gravam apenas no seu disco local)
 - **Resolução CNJ 121/2010**: consulta a processo de terceiro é registrada pelo próprio PJe e o retorno inclui o aviso
 
+## 🔑 Como funciona o 2FA no dia a dia
+
+O SSO do PJe exige CPF + senha + código TOTP a cada login, mas **você nunca digita o código**: o servidor gera o código sozinho a partir da seed guardada no Keychain e preenche a tela.
+
+- **Quando há login com código:** quando o servidor inicia (login antecipado em background), depois de 5 minutos sem uso, ao trocar de persona ou de grau, ou se o navegador cair.
+- **Quando não há:** chamadas feitas em até 5 minutos reaproveitam a sessão aberta.
+- **O Claude também sabe disso:** o servidor envia essa orientação ao Claude (campo `instructions` do MCP), para que ele chame as ferramentas direto, sem pedir código, senha ou seed.
+- **Se o login falhar**, o erro traz a mensagem do SSO. "Senha expirada": redefina a senha no PDPJ e rode `setup_credenciais.py`. Código recusado: confira se a seed é a atual (reconfigurar o 2FA troca a seed) e se o relógio do Mac está certo.
+
 ## ⚠️ Avisos importantes
 
 **Validade das credenciais** — a senha do PDPJ expira periodicamente (~30 dias); ao expirar, troque no site e rode `setup_credenciais.py` de novo. Se reconfigurar o 2FA, a seed antiga fica inválida — atualize no Keychain.
