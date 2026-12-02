@@ -253,7 +253,7 @@ class PJeClient:
         if await self._page.locator("input#password").count():
             erro = await self._erro_sso()
             raise RuntimeError(
-                f"Login rejeitado pelo SSO: {erro or 'formulario de login reapareceu'}. "
+                f"Login rejeitado pelo SSO: {erro or 'formulario de login reapareceu sem mensagem de erro legivel (entre manualmente em sso.cloud.pje.jus.br para ver o motivo)'}. "
                 "Se a senha expirou/mudou, redefina no PDPJ e rode setup_credenciais.py."
             )
 
@@ -286,15 +286,47 @@ class PJeClient:
     async def _erro_sso(self):
         """Extrai a mensagem de erro visivel na tela do SSO (Keycloak), se houver.
 
-        O toast de erro nem sempre usa classe .alert - varre o texto visivel
-        por linhas curtas com cara de erro de autenticacao.
+        1o: elementos de erro do Keycloak (#input-error, .kc-feedback-text,
+        alertas). 2o: varre o texto visivel por linhas curtas com cara de erro,
+        IGNORANDO textos de links e botoes - antes o link "Solicitar nova
+        senha" da tela de login era devolvido como se fosse o erro (visto em
+        02/12/2026), escondendo a causa real.
         """
         try:
-            texto = await self._page.evaluate("() => document.body.innerText")
-            linhas = [l.strip() for l in texto.splitlines() if l.strip() and len(l.strip()) < 160]
-            # ordem = prioridade: frase de erro especifica ganha de texto de link generico
+            dados = await self._page.evaluate("""
+                () => {
+                    const vis = el => el && el.offsetParent !== null;
+                    const txt = el => (el.innerText || '').trim();
+                    const sels = ['#input-error', '#input-error-username',
+                                  '#input-error-password', '#input-error-otp-code',
+                                  '.kc-feedback-text', '.pf-c-alert__title',
+                                  '.alert-error', '.alert-warning', '.alert',
+                                  '[role="alert"]', '.kc-error-message'];
+                    const erros = [];
+                    for (const s of sels) {
+                        document.querySelectorAll(s).forEach(el => {
+                            if (vis(el) && txt(el)) erros.push(txt(el));
+                        });
+                    }
+                    const controles = new Set();
+                    document.querySelectorAll('a, button, input[type=submit], label')
+                        .forEach(el => {
+                            const t = txt(el) || (el.value || '').trim();
+                            if (t) controles.add(t.toLowerCase());
+                        });
+                    return {erros, texto: document.body.innerText,
+                            controles: Array.from(controles)};
+                }
+            """)
+            if dados["erros"]:
+                return dados["erros"][0].splitlines()[0].strip()
+            controles = set(dados["controles"])
+            linhas = [l.strip() for l in dados["texto"].splitlines()
+                      if l.strip() and len(l.strip()) < 160
+                      and l.strip().lower() not in controles]
+            # ordem = prioridade
             for chave in ("expirad", "inválid", "invalid", "incorret", "bloquead",
-                          "não foi possível", "tente novamente", "nova senha"):
+                          "desconhecid", "não foi possível", "tente novamente"):
                 for l in linhas:
                     if chave in l.lower():
                         return l
